@@ -14,17 +14,7 @@ export interface AuditException {
   readonly reason: string;
 }
 
-export const AUDIT_EXCEPTIONS: readonly AuditException[] = [
-  {
-    id: 'GHSA-fc5q-39xc-vjpf',
-    package: 'picomatch',
-    expires: '2026-12-15',
-    reason:
-      'No patched release exists yet. Only development tools (Vitest, Vite, vsce, ' +
-      'typescript-eslint) depend on it, with glob patterns from this repository; the ' +
-      'extension does not ship it.',
-  },
-];
+export const AUDIT_EXCEPTIONS: readonly AuditException[] = [];
 
 export interface AuditResult {
   readonly failures: string[];
