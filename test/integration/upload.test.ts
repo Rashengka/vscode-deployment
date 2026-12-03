@@ -171,8 +171,15 @@ describe('Uploading files to a local OpenSSH server', () => {
     return (await server().exec('printf "%s %s " $(stat -c "%a %s" "$1"); cat "$1"', path)).trim();
   }
 
-  async function temporaryFiles(): Promise<string> {
-    return (await server().exec(`find ${ROOT} -name '*.vscode-deployment-*.tmp'`)).trim();
+  /**
+   * Temporary files left in `folder` (and below it, unless `flat`). Each test looks only at
+   * its own folder, so a file left by a test that timed out cannot fail the next one.
+   */
+  async function temporaryFiles(folder: string, flat = false): Promise<string> {
+    const depth = flat ? '-maxdepth 1' : '';
+    return (
+      await server().exec(`find "$1" ${depth} -name '*.vscode-deployment-*.tmp'`, folder)
+    ).trim();
   }
 
   async function exists(path: string): Promise<boolean> {
@@ -194,7 +201,7 @@ describe('Uploading files to a local OpenSSH server', () => {
     // Folders get 0777 with the umask too; a set-group-ID bit is inherited from the parent.
     const created = await server().exec('stat -c "%F %U %a" "$1"', `${APP}/src/deep/er`);
     expect(created.trim()).toMatch(/^directory deploy 2?755$/);
-    expect(await temporaryFiles()).toBe('');
+    expect(await temporaryFiles(`${APP}/src`)).toBe('');
   });
 
   it('keeps 0640 of an existing file and replaces it in place', async () => {
@@ -212,7 +219,7 @@ describe('Uploading files to a local OpenSSH server', () => {
     // The result matches what the server reports after the rename.
     const stat = (await server().exec('stat -c "%Y %s" "$1"', `${APP}/kept-mode.php`)).trim();
     expect(stat).toBe(`${written.stat.mtime} ${written.stat.size}`);
-    expect(await temporaryFiles()).toBe('');
+    expect(await temporaryFiles(APP, true)).toBe('');
   });
 
   it('replaces an existing file with a rename over it', async () => {
@@ -251,7 +258,7 @@ describe('Uploading files to a local OpenSSH server', () => {
 
     expect((failure as Error & { code?: unknown }).code).toBe(4);
     expect(await describeFile(`${SMALL}/target.bin`)).toBe('644 11 old content');
-    expect(await temporaryFiles()).toBe('');
+    expect(await temporaryFiles(SMALL)).toBe('');
     // The connection is still usable.
     await expect(
       connections.run(reference, (target) =>
@@ -274,7 +281,7 @@ describe('Uploading files to a local OpenSSH server', () => {
     const count = await server().exec(`find ${APP}/many -type f | wc -l`);
     expect(Number(count.trim())).toBe(MANY);
     expect(await describeFile(`${APP}/many/d7/f1987.txt`)).toBe('644 10 file 1987');
-    expect(await temporaryFiles()).toBe('');
+    expect(await temporaryFiles(`${APP}/many`)).toBe('');
   }, 300_000);
 
   it('stops a long run when cancelled in the middle of a file, leaves no temporary file, and the counts add up', async () => {
@@ -309,7 +316,7 @@ describe('Uploading files to a local OpenSSH server', () => {
     expect(run.notUploaded[0]).toBe(`${APP}/cancel/d0/f${stopAt}.txt`);
     const count = await server().exec(`find ${APP}/cancel -type f | wc -l`);
     expect(Number(count.trim())).toBe(stopAt);
-    expect(await temporaryFiles()).toBe('');
+    expect(await temporaryFiles(`${APP}/cancel`)).toBe('');
   }, 300_000);
 
   it('rolls back a single file cancelled in the middle of its data', async () => {
@@ -332,7 +339,7 @@ describe('Uploading files to a local OpenSSH server', () => {
     expect(seen.existed).toBe(true);
     expect(failure).toBeInstanceOf(RemoteWriteCancelledError);
     expect(await describeFile(`${APP}/replaced.php`)).toBe('644 8 replaced');
-    expect(await temporaryFiles()).toBe('');
+    expect(await temporaryFiles(APP, true)).toBe('');
   });
 
   it('notices a change on the server since the upload by size and by modification time', async () => {
