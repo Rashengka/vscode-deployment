@@ -120,6 +120,32 @@ function defaultField(server: ServerDraft): ElementNode {
   );
 }
 
+function sshAgentField(server: SftpDraft): ElementNode {
+  return h(
+    'div',
+    {},
+    h(
+      'div',
+      { class: 'field checkbox' },
+      h('input', {
+        type: 'checkbox',
+        id: 'field-useSshAgent',
+        checked: server.useSshAgent,
+        'data-field': 'useSshAgent',
+        'aria-describedby': 'hint-useSshAgent',
+      }),
+      h('label', { for: 'field-useSshAgent' }, 'Use SSH agent'),
+    ),
+    h(
+      'div',
+      { class: 'hint', id: 'hint-useSshAgent' },
+      'Offers the keys of your SSH agent when connecting; the agent is never forwarded to the server. ' +
+        'While this is on, any process that can reach your SSH agent, including other VS Code ' +
+        'extensions, can open the same connection without a passphrase.',
+    ),
+  );
+}
+
 /** Aliases in alphabetical order, ignoring case; equal names keep the order of the SSH config. */
 export function sortedAliases(aliases: readonly string[]): string[] {
   return aliases
@@ -347,6 +373,7 @@ function connectionTab(state: UiState, server: SftpDraft): ElementNode {
           'Port, user and identity file override the SSH config when they are set.',
         )
       : null,
+    sshAgentField(server),
     testConnection(state, server),
     rootPathField(state, server),
     defaultField(server),

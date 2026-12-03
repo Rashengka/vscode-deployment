@@ -35,6 +35,7 @@ export function draftFromServer(server: Server): ServerDraft {
     port: connection.port === null ? '' : String(connection.port),
     user: connection.user ?? '',
     identityFile: connection.identityFile ?? '',
+    useSshAgent: connection.useSshAgent,
     rootPath: server.rootPath,
     keepAliveSeconds: String(server.keepAliveSeconds),
     idleDisconnectMinutes: String(server.idleDisconnectMinutes),
@@ -62,8 +63,7 @@ function wholeNumber(text: string): number {
   return /^\d{1,9}$/.test(trimmed) ? Number(trimmed) : Number.NaN;
 }
 
-function sftpFromDraft(draft: SftpDraft, stored: Server | undefined): SftpServer {
-  const previous = stored?.type === 'sftp' ? stored : undefined;
+function sftpFromDraft(draft: SftpDraft): SftpServer {
   const alias = draft.mode === 'alias';
   return {
     id: draft.id,
@@ -77,7 +77,7 @@ function sftpFromDraft(draft: SftpDraft, stored: Server | undefined): SftpServer
       port: optional(draft.port) === null ? null : wholeNumber(draft.port),
       user: optional(draft.user),
       identityFile: optional(draft.identityFile),
-      useSshAgent: previous?.connection.useSshAgent ?? false,
+      useSshAgent: draft.useSshAgent,
     },
     rootPath: draft.rootPath.trim(),
     keepAliveSeconds: wholeNumber(draft.keepAliveSeconds),
@@ -102,9 +102,8 @@ function inplaceFromDraft(draft: InplaceDraft): InplaceServer {
   };
 }
 
-function serverFromDraft(draft: ServerDraft, stored: readonly Server[]): Server {
-  const previous = stored.find((server) => server.id === draft.id);
-  return draft.type === 'sftp' ? sftpFromDraft(draft, previous) : inplaceFromDraft(draft);
+function serverFromDraft(draft: ServerDraft): Server {
+  return draft.type === 'sftp' ? sftpFromDraft(draft) : inplaceFromDraft(draft);
 }
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -206,20 +205,16 @@ export type BuildResult =
   | { readonly ok: true; readonly config: DeploymentConfig }
   | { readonly ok: false; readonly errors: readonly FormError[] };
 
-/**
- * The configuration for `drafts`, validated. `stored` are the servers as loaded, from which
- * fields the form does not edit are taken over by server id.
- */
+/** The configuration for `drafts`, validated. */
 export function buildConfig(
   projectPath: string,
   drafts: readonly ServerDraft[],
-  stored: readonly Server[],
   options: ValidateOptions,
 ): BuildResult {
   const config: DeploymentConfig = {
     version: 1,
     projectPath,
-    servers: drafts.map((draft) => serverFromDraft(draft, stored)),
+    servers: drafts.map((draft) => serverFromDraft(draft)),
   };
   const validated = validateConfig(config, options);
   if (validated.ok) {
@@ -236,10 +231,9 @@ export type SftpServerResult =
 export function sftpServerFromDraft(
   projectPath: string,
   draft: SftpDraft,
-  stored: readonly Server[],
   options: ValidateOptions,
 ): SftpServerResult {
-  const result = buildConfig(projectPath, [draft], stored, options);
+  const result = buildConfig(projectPath, [draft], options);
   if (!result.ok) {
     return result;
   }

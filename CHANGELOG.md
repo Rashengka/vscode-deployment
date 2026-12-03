@@ -43,13 +43,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in different workspace folders get separate connections.
 - Command `Deployment: Open Settings`: a settings panel (one per workspace folder) to add,
   edit, remove and choose the default server, with the connection settings of SFTP servers
-  (SSH config host alias or manual connection, identity file picker, root path, keep-alive and
-  idle disconnect, Test Connection) and the folder and web URL of in-place servers. The panel
-  runs with a strict Content Security Policy, shows every value as plain text, and its messages
-  are validated by the extension; it never receives a passphrase or key content. Saving uses the
-  validation of `config.json` and refuses to overwrite a configuration that changed on disk
-  since it was loaded. Closing the panel with unsaved changes asks whether to discard them, with
-  Keep Editing as the default answer.
+  (SSH config host alias or manual connection, identity file picker, Use SSH agent with a note on
+  what it allows, root path, keep-alive and idle disconnect, Test Connection) and the folder and
+  web URL of in-place servers. The panel runs with a strict Content Security Policy, shows every
+  value as plain text, and its messages are validated by the extension; it never receives a
+  passphrase or key content. Saving uses the validation of `config.json` and refuses to overwrite
+  a configuration that changed on disk since it was loaded. Closing the panel with unsaved
+  changes asks whether to discard them, with Keep Editing as the default answer.
 - Settings panel tabs Mappings and Excluded Paths: mappings with a folder picker inside the
   project and a remote folder picker, local and remote excluded paths, and Verify Mapping, which
   looks up 20 random project files of each mapping on the server (from `git ls-files`, otherwise

@@ -587,7 +587,7 @@ export class SettingsController {
       return;
     }
     const stored = loaded.config?.servers ?? [];
-    const built = buildConfig(await this.projectPath(), servers, stored, {
+    const built = buildConfig(await this.projectPath(), servers, {
       platform: this.host.platform,
     });
     if (!built.ok) {
@@ -841,8 +841,7 @@ export class SettingsController {
    * it is not valid.
    */
   private async serverFor(draft: SftpDraft): Promise<SftpServer | null> {
-    const stored = this.loaded?.kind === 'usable' ? (this.loaded.config?.servers ?? []) : [];
-    const result = sftpServerFromDraft(await this.projectPath(), draft, stored, {
+    const result = sftpServerFromDraft(await this.projectPath(), draft, {
       platform: this.host.platform,
     });
     if (!result.ok) {
@@ -1127,9 +1126,8 @@ export class SettingsController {
 
   private async testConnection(draft: SftpDraft): Promise<void> {
     const { id } = draft;
-    const stored = this.loaded?.kind === 'usable' ? (this.loaded.config?.servers ?? []) : [];
     // Only the connection settings matter here; a mapping being edited does not stop the test.
-    const result = sftpServerFromDraft(await this.projectPath(), connectionOnly(draft), stored, {
+    const result = sftpServerFromDraft(await this.projectPath(), connectionOnly(draft), {
       platform: this.host.platform,
     });
     if (!result.ok) {

@@ -599,6 +599,15 @@ describe('SettingsController', () => {
     ]);
   });
 
+  it('tests the connection with the SSH agent setting of the unsaved form', async () => {
+    const stored = config(sftpServer());
+    const { fake: f, controller } = await opened(okResult(stored));
+    const [draft] = draftsFromConfig(stored) as [SftpDraft];
+    expect(sftpServer().connection.useSshAgent).toBe(false);
+    await controller.handle({ type: 'testConnection', server: { ...draft, useSshAgent: true } });
+    expect(f.tested[0]?.connection.useSshAgent).toBe(true);
+  });
+
   it('does not test a form with errors', async () => {
     const { fake: f, controller } = await opened(okResult(config()));
     const draft = newServerDraft('sftp', 'n1', []) as SftpDraft;
