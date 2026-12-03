@@ -1,14 +1,21 @@
 /**
  * An in-memory SFTP session with the methods {@link SftpTarget} uses to write files, answering
  * like ssh2 and an OpenSSH server: status errors carry numeric codes, `rename` does not replace
- * an existing file, `posix-rename` does, and an unsupported extension throws synchronously.
+ * an existing file, `posix-rename` does, an unsupported extension throws synchronously, and the
+ * extensions the server announced are listed in `_extensions`.
  */
+import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
 import type { SFTPWrapper } from 'ssh2';
 
+interface Owner {
+  uid: number;
+  gid: number;
+}
+
 export type MemoryNode =
-  | { kind: 'file'; data: Buffer; mode: number; mtime: number }
-  | { kind: 'dir'; mode: number }
+  | ({ kind: 'file'; data: Buffer; mode: number; mtime: number } & Owner)
+  | ({ kind: 'dir'; mode: number } & Owner)
   | { kind: 'symlink'; to: string };
 
 /** One recorded call: the method and its path or handle arguments. */
@@ -19,8 +26,14 @@ export interface MemorySftpOptions {
   readonly fsync?: boolean;
   /** The mode a file created without a mode gets (0666 with the server's umask). */
   readonly umaskMode?: number;
+  /** A server that ignores the mode asked for in `open` and always applies its umask. */
+  readonly ignoreOpenMode?: boolean;
+  /** Owner of the files the SSH user creates. */
+  readonly owner?: Owner;
   /** Fails a call with the returned error before it does anything. */
   readonly fail?: (method: string, args: readonly unknown[]) => Error | undefined;
+  /** Calls that are never answered, like a server that hangs. */
+  readonly stall?: (method: string, args: readonly unknown[]) => boolean;
   /** Runs before a call answers, for example to abort a signal in the middle. */
   readonly before?: (method: string, args: readonly unknown[]) => void;
 }
@@ -33,25 +46,32 @@ function status(code: number, message: string): Error {
 }
 
 const TYPE_BITS = { file: 0o100000, dir: 0o040000, symlink: 0o120000 } as const;
+const POSIX_RENAME = 'posix-rename' + '@' + 'openssh.com';
 
 export class MemorySftp {
-  readonly nodes = new Map<string, MemoryNode>([['/', { kind: 'dir', mode: 0o755 }]]);
+  readonly nodes = new Map<string, MemoryNode>([
+    ['/', { kind: 'dir', mode: 0o755, uid: 0, gid: 0 }],
+  ]);
   readonly calls: Call[] = [];
   private readonly handles = new Map<string, string>();
+  private readonly events = new EventEmitter();
   private nextHandle = 0;
   private clock = 1_700_000_000;
+  private dead = false;
   private readonly options: MemorySftpOptions;
+  private readonly owner: Owner;
 
   constructor(options: MemorySftpOptions = {}) {
     this.options = options;
+    this.owner = options.owner ?? { uid: 1000, gid: 1000 };
   }
 
   addDir(path: string, mode = 0o755): void {
-    this.nodes.set(path, { kind: 'dir', mode });
+    this.nodes.set(path, { kind: 'dir', mode, ...this.owner });
   }
 
-  addFile(path: string, content: string, mode = 0o644): void {
-    this.nodes.set(path, { kind: 'file', data: Buffer.from(content), mode, mtime: 1 });
+  addFile(path: string, content: string, mode = 0o644, owner: Owner = this.owner): void {
+    this.nodes.set(path, { kind: 'file', data: Buffer.from(content), mode, mtime: 1, ...owner });
   }
 
   addSymlink(path: string, to: string): void {
@@ -68,13 +88,24 @@ export class MemorySftp {
     return node === undefined || node.kind === 'symlink' ? undefined : node.mode;
   }
 
-  /** Paths of the files in `dir` whose name looks like one of our temporary files. */
+  /** Paths of the files whose name looks like one of our temporary files. */
   temporaryFiles(): string[] {
     return [...this.nodes.keys()].filter((path) => path.endsWith('.tmp'));
   }
 
   methods(): string[] {
     return this.calls.map(([method]) => method);
+  }
+
+  /**
+   * The channel ends: `end` and `close` are emitted, and from now on no request is answered,
+   * not even the ones already waiting (ssh2 answers those with an error; never answering is
+   * the worse case).
+   */
+  endChannel(): void {
+    this.dead = true;
+    this.events.emit('end');
+    this.events.emit('close');
   }
 
   /** Follows symbolic links of the last component (enough for these tests). */
@@ -95,6 +126,8 @@ export class MemorySftp {
       size: node.kind === 'file' ? node.data.length : 0,
       mtime: node.kind === 'file' ? node.mtime : 0,
       mode: TYPE_BITS[node.kind] | mode,
+      uid: node.kind === 'symlink' ? 0 : node.uid,
+      gid: node.kind === 'symlink' ? 0 : node.gid,
     };
   }
 
@@ -119,9 +152,15 @@ export class MemorySftp {
     work: () => unknown,
   ): void {
     this.calls.push([method, ...args]);
+    if (this.dead || this.options.stall?.(method, args) === true) {
+      return;
+    }
     const injected = this.options.fail?.(method, args);
     setImmediate(() => {
       this.options.before?.(method, args);
+      if (this.dead) {
+        return;
+      }
       if (injected !== undefined) {
         callback(injected);
         return;
@@ -148,7 +187,16 @@ export class MemorySftp {
           return this.stats(node);
         });
       };
+    const extensions: Record<string, string> = {};
+    if (this.options.posixRename !== false) {
+      extensions[POSIX_RENAME] = '1';
+    }
     const session = {
+      _extensions: extensions,
+      on: (event: string, listener: () => void) => {
+        this.events.on(event, listener);
+        return session;
+      },
       stat: statOf(true),
       lstat: statOf(false),
       open: (
@@ -172,11 +220,13 @@ export class MemorySftp {
           if (!this.parentIsDir(path)) {
             throw status(NO_SUCH_FILE, 'No such file');
           }
+          const umask = this.options.umaskMode ?? 0o644;
           this.nodes.set(path, {
             kind: 'file',
             data: Buffer.alloc(0),
-            mode: mode ?? this.options.umaskMode ?? 0o644,
+            mode: mode === undefined || this.options.ignoreOpenMode === true ? umask : mode,
             mtime: this.clock,
+            ...this.owner,
           });
           this.nextHandle += 1;
           const handle = `h${this.nextHandle}`;
@@ -252,7 +302,7 @@ export class MemorySftp {
           if (!this.parentIsDir(path)) {
             throw status(NO_SUCH_FILE, 'No such file');
           }
-          this.nodes.set(path, { kind: 'dir', mode: 0o755 });
+          this.nodes.set(path, { kind: 'dir', mode: 0o755, ...this.owner });
         });
       },
     };

@@ -1,16 +1,21 @@
 /**
  * Safe writes and sequential uploads through a real connection manager and SftpTarget, against
- * a local OpenSSH server in Docker: modes, folders, replacing a file, a server that runs out of
- * space in the middle of a file, thousands of files in one session, cancelling, and the
- * conflict check after a change on the server.
+ * a local OpenSSH server in Docker: modes, owners, folders, replacing a file, a server that
+ * runs out of space in the middle of a file, thousands of files in one session, cancelling in
+ * the middle of a file, and the conflict check after a change on the server.
  */
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import type { SFTPWrapper } from 'ssh2';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, it } from 'vitest';
 import { ConnectionManager, type Ssh2Module } from '../../src/ssh/connectionManager';
 import { nodeFileWatcher } from '../../src/ssh/fileWatcher';
 import { workerKeyDerivation } from '../../src/ssh/keyDerivation';
-import { RemoteWriteCancelledError } from '../../src/transport/deploymentTarget';
+import {
+  RemoteChangedError,
+  RemoteWriteCancelledError,
+} from '../../src/transport/deploymentTarget';
+import { WRITE_CHUNK } from '../../src/transport/sftpTarget';
 import { conflictOf } from '../../src/upload/conflicts';
 import { uploadRecordOf } from '../../src/upload/record';
 import { uploadFiles, type UploadItem } from '../../src/upload/uploadFiles';
@@ -22,6 +27,53 @@ const APP = `${ROOT}/www/app`;
 /** A 1 MiB file system, to make the server fail in the middle of a write. */
 const SMALL = `${ROOT}/small`;
 const MANY = 2000;
+
+type Callback = (error: Error | undefined, value?: unknown) => void;
+
+/**
+ * Watches the requests of one SFTP session: when the third piece of a temporary file whose
+ * path contains `marker` is about to be sent, runs `onThirdPiece` with the temporary path
+ * (and waits for it) before the piece goes out.
+ */
+function midFileHook(
+  marker: string,
+  onThirdPiece: (temporary: string) => Promise<void>,
+): (sftp: SFTPWrapper) => SFTPWrapper {
+  return (sftp) => {
+    const paths = new Map<string, string>();
+    return new Proxy(sftp, {
+      get(target, property) {
+        if (property === 'open') {
+          return (path: string, flags: string, ...rest: unknown[]) => {
+            const callback = rest.pop() as Callback;
+            const record: Callback = (error, handle) => {
+              if (error === undefined && path.includes(marker)) {
+                paths.set((handle as Buffer).toString('hex'), path);
+              }
+              callback(error, handle);
+            };
+            (target.open as (...args: unknown[]) => void)(path, flags, ...rest, record);
+          };
+        }
+        if (property === 'write') {
+          return (handle: Buffer, ...rest: unknown[]) => {
+            const temporary = paths.get(handle.toString('hex'));
+            const send = (): void => {
+              (target.write as (...args: unknown[]) => void)(handle, ...rest);
+            };
+            if (temporary !== undefined && rest[3] === WRITE_CHUNK * 2) {
+              void onThirdPiece(temporary).then(send, send);
+            } else {
+              send();
+            }
+          };
+        }
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+  };
+}
 
 describe('Uploading files to a local OpenSSH server', () => {
   let sshd: SshdContainer | undefined;
@@ -41,11 +93,15 @@ describe('Uploading files to a local OpenSSH server', () => {
         `mkdir -p ${APP}`,
         `printf 'old' > ${APP}/kept-mode.php`,
         `printf 'old' > ${APP}/replaced.php`,
+        `printf 'old' > ${APP}/setuid.php`,
+        `printf 'old' > ${APP}/foreign.php`,
         `printf 'old content' > ${SMALL}/target.bin`,
         `chown -R deploy:deploy ${ROOT}/www ${SMALL}/target.bin`,
+        `chown root:root ${APP}/foreign.php`,
         // `docker exec` may run with another umask than the server's SFTP process.
-        `chmod 0644 ${APP}/replaced.php ${SMALL}/target.bin`,
+        `chmod 0644 ${APP}/replaced.php ${APP}/foreign.php ${SMALL}/target.bin`,
         `chmod 0640 ${APP}/kept-mode.php`,
+        `chmod 6755 ${APP}/setuid.php`,
       ].join('\n'),
     );
   }, 180_000);
@@ -70,7 +126,8 @@ describe('Uploading files to a local OpenSSH server', () => {
     return sshd;
   }
 
-  function manager(): ConnectionManager {
+  /** A connection manager; `hook` wraps the SFTP session of its connections. */
+  function manager(hook?: (sftp: SFTPWrapper) => SFTPWrapper): ConnectionManager {
     const home = new TestHome();
     homes.push(home);
     const key = home.writeKey('id_ed25519', Buffer.from(server().clientConfig.privateKey));
@@ -78,8 +135,20 @@ describe('Uploading files to a local OpenSSH server', () => {
     home.writeKnownHosts(
       knownHostsLine(server().clientConfig.port, server().hostKeyLines['ssh-ed25519']),
     );
+    let module = ssh2;
+    if (hook !== undefined) {
+      const wrap = hook;
+      class HookedClient extends ssh2.Client {
+        override sftp(callback: (error: Error | undefined, sftp: SFTPWrapper) => void): this {
+          return super.sftp((error, sftp) => {
+            callback(error, error === undefined ? wrap(sftp) : sftp);
+          });
+        }
+      }
+      module = { ...ssh2, Client: HookedClient };
+    }
     const connections = new ConnectionManager({
-      ssh2: () => ssh2,
+      ssh2: () => module,
       environment: () => home.environment(),
       prompt: new ScriptedPrompt([]).prompt,
       deriveKey: workerKeyDerivation(workerFile),
@@ -106,16 +175,22 @@ describe('Uploading files to a local OpenSSH server', () => {
     return (await server().exec(`find ${ROOT} -name '*.vscode-deployment-*.tmp'`)).trim();
   }
 
+  async function exists(path: string): Promise<boolean> {
+    return (await server().exec('test -f "$1" && echo yes || echo no', path)).trim() === 'yes';
+  }
+
   it('creates the missing folders and a new file with the mode new files get on the server', async () => {
     const connections = manager();
-    const stat = await connections.run(reference, async (target) => {
+    const written = await connections.run(reference, async (target) => {
+      expect(target.canReplaceFiles()).toBe(true);
       await target.mkdirp(`${APP}/src/deep/er`, ROOT);
-      return target.writeFileAtomic(`${APP}/src/deep/er/new.php`, Buffer.from('<?php new'));
+      return target.writeFileAtomic(`${APP}/src/deep/er/new.php`, ROOT, Buffer.from('<?php new'));
     });
 
     // The umask of the server's SFTP process decides; for this server it is 022.
     expect(await describeFile(`${APP}/src/deep/er/new.php`)).toBe('644 9 <?php new');
-    expect(stat).toMatchObject({ type: 'file', size: 9, mode: 0o644 });
+    expect(written.stat).toMatchObject({ type: 'file', size: 9, mode: 0o644 });
+    expect(written.ownership).toBe('new');
     // Folders get 0777 with the umask too; a set-group-ID bit is inherited from the parent.
     const created = await server().exec('stat -c "%F %U %a" "$1"', `${APP}/src/deep/er`);
     expect(created.trim()).toMatch(/^directory deploy 2?755$/);
@@ -124,23 +199,41 @@ describe('Uploading files to a local OpenSSH server', () => {
 
   it('keeps 0640 of an existing file and replaces it in place', async () => {
     const before = (await server().exec('stat -c %i "$1"', `${APP}/kept-mode.php`)).trim();
-    const stat = await manager().run(reference, (target) =>
-      target.writeFileAtomic(`${APP}/kept-mode.php`, Buffer.from('new content')),
+    const written = await manager().run(reference, (target) =>
+      target.writeFileAtomic(`${APP}/kept-mode.php`, ROOT, Buffer.from('new content')),
     );
 
     expect(await describeFile(`${APP}/kept-mode.php`)).toBe('640 11 new content');
-    expect(stat).toMatchObject({ type: 'file', size: 11, mode: 0o640 });
+    expect(written.stat).toMatchObject({ type: 'file', size: 11, mode: 0o640 });
+    expect(written.ownership).toBe('kept');
     // A new file took the old one's place (a rename), the old one was not written into.
     const after = (await server().exec('stat -c %i "$1"', `${APP}/kept-mode.php`)).trim();
     expect(after).not.toBe(before);
+    // The result matches what the server reports after the rename.
+    const stat = (await server().exec('stat -c "%Y %s" "$1"', `${APP}/kept-mode.php`)).trim();
+    expect(stat).toBe(`${written.stat.mtime} ${written.stat.size}`);
     expect(await temporaryFiles()).toBe('');
   });
 
   it('replaces an existing file with a rename over it', async () => {
     await manager().run(reference, (target) =>
-      target.writeFileAtomic(`${APP}/replaced.php`, Buffer.from('replaced')),
+      target.writeFileAtomic(`${APP}/replaced.php`, ROOT, Buffer.from('replaced')),
     );
     expect(await describeFile(`${APP}/replaced.php`)).toBe('644 8 replaced');
+  });
+
+  it('drops set-user-ID and set-group-ID and reports another owner of the replaced file', async () => {
+    const connections = manager();
+    await connections.run(reference, (target) =>
+      target.writeFileAtomic(`${APP}/setuid.php`, ROOT, Buffer.from('new')),
+    );
+    expect(await describeFile(`${APP}/setuid.php`)).toBe('755 3 new');
+
+    const foreign = await connections.run(reference, (target) =>
+      target.writeFileAtomic(`${APP}/foreign.php`, ROOT, Buffer.from('new')),
+    );
+    expect(foreign.ownership).toBe('changed');
+    expect((await server().exec('stat -c %U "$1"', `${APP}/foreign.php`)).trim()).toBe('deploy');
   });
 
   it('removes the temporary file and keeps the target when the server runs out of space in the middle', async () => {
@@ -150,7 +243,7 @@ describe('Uploading files to a local OpenSSH server', () => {
     const tooBig = Buffer.alloc(2 * 1024 * 1024, 0x61);
 
     const failure = await connections
-      .run(reference, (target) => target.writeFileAtomic(`${SMALL}/target.bin`, tooBig))
+      .run(reference, (target) => target.writeFileAtomic(`${SMALL}/target.bin`, ROOT, tooBig))
       .then(
         () => undefined,
         (error: unknown) => error,
@@ -162,9 +255,9 @@ describe('Uploading files to a local OpenSSH server', () => {
     // The connection is still usable.
     await expect(
       connections.run(reference, (target) =>
-        target.writeFileAtomic(`${SMALL}/target.bin`, Buffer.from('fits')),
+        target.writeFileAtomic(`${SMALL}/target.bin`, ROOT, Buffer.from('fits')),
       ),
-    ).resolves.toMatchObject({ size: 4 });
+    ).resolves.toMatchObject({ stat: { size: 4 } });
   });
 
   it(`uploads ${MANY} files in one session, one after another`, async () => {
@@ -187,26 +280,28 @@ describe('Uploading files to a local OpenSSH server', () => {
   it('stops a long run when cancelled in the middle of a file, leaves no temporary file, and the counts add up', async () => {
     const controller = new AbortController();
     const stopAt = 700;
-    const big = Buffer.alloc(1024 * 1024, 0x62);
+    const seen: { temporary?: string; existed?: boolean } = {};
+    // Cancel when the third piece of file 700 is about to go out, after making sure that its
+    // temporary file, with two pieces in it, is there on the server.
+    const hook = midFileHook(`.f${stopAt}.txt.`, async (temporary) => {
+      seen.temporary = temporary;
+      seen.existed = await exists(temporary);
+      controller.abort();
+    });
     const items: UploadItem[] = Array.from({ length: MANY }, (_, i) => ({
       remotePath: `${APP}/cancel/d${i % 10}/f${i}.txt`,
-      content: () => {
-        if (i !== stopAt) {
-          return Promise.resolve(Buffer.from(`file ${i}\n`));
-        }
-        // Cancel once this file's write has started: the abort comes before the server answers
-        // the first request, so the write stops after its temporary file was created.
-        setImmediate(() => {
-          controller.abort();
-        });
-        return Promise.resolve(big);
-      },
+      content: () =>
+        Promise.resolve(
+          i === stopAt ? Buffer.alloc(WRITE_CHUNK * 4, 0x62) : Buffer.from(`file ${i}\n`),
+        ),
     }));
 
-    const run = await manager().run(reference, (target) =>
+    const run = await manager(hook).run(reference, (target) =>
       uploadFiles(target, ROOT, items, { signal: controller.signal }),
     );
 
+    expect(seen.existed).toBe(true);
+    expect(await exists(seen.temporary ?? '')).toBe(false);
     expect(run.stoppedBy).toBe('cancelled');
     expect(run.outcomes).toHaveLength(stopAt);
     expect(run.outcomes.every((o) => o.kind === 'uploaded')).toBe(true);
@@ -217,24 +312,24 @@ describe('Uploading files to a local OpenSSH server', () => {
     expect(await temporaryFiles()).toBe('');
   }, 300_000);
 
-  it('rolls back a single file cancelled while it is written', async () => {
+  it('rolls back a single file cancelled in the middle of its data', async () => {
     const controller = new AbortController();
-    const failure = await manager()
-      .run(reference, (target) => {
-        const write = target.writeFileAtomic(
-          `${APP}/replaced.php`,
-          Buffer.alloc(8 * 1024 * 1024, 0x63),
-          { signal: controller.signal },
-        );
-        setImmediate(() => {
-          controller.abort();
-        });
-        return write;
-      })
+    const seen: { existed?: boolean } = {};
+    const hook = midFileHook('.replaced.php.', async (temporary) => {
+      seen.existed = await exists(temporary);
+      controller.abort();
+    });
+    const failure = await manager(hook)
+      .run(reference, (target) =>
+        target.writeFileAtomic(`${APP}/replaced.php`, ROOT, Buffer.alloc(WRITE_CHUNK * 4, 0x63), {
+          signal: controller.signal,
+        }),
+      )
       .then(
         () => undefined,
         (error: unknown) => error,
       );
+    expect(seen.existed).toBe(true);
     expect(failure).toBeInstanceOf(RemoteWriteCancelledError);
     expect(await describeFile(`${APP}/replaced.php`)).toBe('644 8 replaced');
     expect(await temporaryFiles()).toBe('');
@@ -243,8 +338,8 @@ describe('Uploading files to a local OpenSSH server', () => {
   it('notices a change on the server since the upload by size and by modification time', async () => {
     const connections = manager();
     const path = `${APP}/conflict.php`;
-    const stat = await connections.run(reference, (target) =>
-      target.writeFileAtomic(path, Buffer.from('ours')),
+    const { stat } = await connections.run(reference, (target) =>
+      target.writeFileAtomic(path, ROOT, Buffer.from('ours')),
     );
     const record = uploadRecordOf(stat, Date.now());
     const status = (): Promise<string> =>
@@ -255,6 +350,13 @@ describe('Uploading files to a local OpenSSH server', () => {
     // Same size, another modification time (set explicitly: mtime has whole seconds only).
     await server().exec('printf "them" > "$1" && touch -d "2001-02-03 04:05:06" "$1"', path);
     expect(await status()).toBe('changedOnServer');
+    // A write bound to the state after our upload is refused now.
+    await expect(
+      connections.run(reference, (target) =>
+        target.writeFileAtomic(path, ROOT, Buffer.from('again'), { expected: stat }),
+      ),
+    ).rejects.toBeInstanceOf(RemoteChangedError);
+    expect(await describeFile(path)).toBe('644 4 them');
 
     // Another size, modification time put back to ours.
     await server().exec('printf "theirs" > "$1" && touch -d "@$2" "$1"', path, String(stat.mtime));
@@ -284,13 +386,15 @@ describe('Uploading files to a local OpenSSH server', () => {
       uploadFiles(target, ROOT, [
         { remotePath: `${APP}/link.php`, content: () => Promise.resolve(Buffer.from('x')) },
         { remotePath: `${APP}/linked/a.php`, content: () => Promise.resolve(Buffer.from('x')) },
+        { remotePath: `${APP}/linked/../b.php`, content: () => Promise.resolve(Buffer.from('x')) },
       ]),
     );
     expect(
       run.outcomes.map((o) => (o.kind === 'failed' ? (o.error as Error).name : o.kind)),
-    ).toEqual(['UnsafeRemotePathError', 'UnsafeRemotePathError']);
+    ).toEqual(['UnsafeRemotePathError', 'UnsafeRemotePathError', 'UnsafeRemotePathError']);
     expect((await server().exec(`readlink ${APP}/link.php; ls -A ${ROOT}/elsewhere`)).trim()).toBe(
       '/etc/passwd',
     );
+    expect(await exists(`${APP}/b.php`)).toBe(false);
   });
 });

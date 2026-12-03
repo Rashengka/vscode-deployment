@@ -9,6 +9,7 @@ import {
   saveConfig,
   type StoreOptions,
 } from '../../../src/config/store';
+import type { UnsafeRemotePathError } from '../../../src/transport/deploymentTarget';
 import { SftpTarget } from '../../../src/transport/sftpTarget';
 import { recordUploads, uploadRecordOf } from '../../../src/upload/record';
 import { uploadFiles, type UploadItem } from '../../../src/upload/uploadFiles';
@@ -117,8 +118,9 @@ describe('uploadFiles', () => {
     const controller = new AbortController();
     let opens = 0;
     const { fake, target } = setup({
-      before: (method) => {
-        if (method === 'open' && ++opens === 3) {
+      before: (method, args) => {
+        // Third temporary file (opened with 0600; the probe of the folder is opened without).
+        if (method === 'open' && args[2] === 0o600 && ++opens === 3) {
           controller.abort();
         }
       },
@@ -164,6 +166,101 @@ describe('uploadFiles', () => {
     expect(run.outcomes.map((o) => o.kind)).toEqual(['failed', 'uploaded']);
     expect(run.stoppedBy).toBeUndefined();
   });
+
+  it('refuses a path that is not plain and below the root without asking the server', async () => {
+    const { fake, target } = setup();
+    const run = await uploadFiles(target, ROOT, [
+      item(`${ROOT}/www/../etc/x`, 'a'),
+      item('/etc/passwd', 'b'),
+      item(`${ROOT}/a\u0000.txt`, 'c'),
+    ]);
+    expect(
+      run.outcomes.map((o) =>
+        o.kind === 'failed' ? (o.error as UnsafeRemotePathError).reason : o.kind,
+      ),
+    ).toEqual(['invalidPath', 'outsideRoot', 'invalidPath']);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('checks before every file that no folder above it became a symbolic link', async () => {
+    const { fake, target } = setup();
+    fake.addDir('/tmp');
+    fake.addDir('/tmp/src');
+    const run = await uploadFiles(
+      target,
+      ROOT,
+      [item(`${ROOT}/www/src/a.php`, 'a'), item(`${ROOT}/www/src/b.php`, 'b')],
+      {
+        onFile: () => {
+          // Somebody swaps an ancestor (not the file's own folder) for a link.
+          fake.nodes.set(`${ROOT}/www`, { kind: 'symlink', to: '/tmp' });
+        },
+      },
+    );
+    expect(run.outcomes.map((o) => o.kind)).toEqual(['uploaded', 'failed']);
+    const second = run.outcomes[1];
+    expect(second?.kind === 'failed' && (second.error as UnsafeRemotePathError).path).toBe(
+      `${ROOT}/www`,
+    );
+    expect(fake.content('/tmp/src/b.php')).toBeUndefined();
+  });
+
+  it('creates a folder again when it disappeared during the run', async () => {
+    const { fake, target } = setup();
+    const run = await uploadFiles(
+      target,
+      ROOT,
+      [item(`${ROOT}/www/a.php`, 'a'), item(`${ROOT}/www/b.php`, 'b')],
+      {
+        onFile: () => {
+          fake.nodes.delete(`${ROOT}/www/a.php`);
+          fake.nodes.delete(`${ROOT}/www`);
+        },
+      },
+    );
+    expect(run.outcomes.map((o) => o.kind)).toEqual(['uploaded', 'uploaded']);
+    expect(fake.content(`${ROOT}/www/b.php`)).toBe('b');
+    expect(fake.calls.filter(([method]) => method === 'mkdir')).toHaveLength(2);
+  });
+
+  it('checks before every file that its folder did not become a symbolic link', async () => {
+    const { fake, target } = setup();
+    fake.addDir('/tmp');
+    const run = await uploadFiles(
+      target,
+      ROOT,
+      [item(`${ROOT}/www/a.php`, 'a'), item(`${ROOT}/www/b.php`, 'b')],
+      {
+        onFile: () => {
+          // Somebody swaps the folder for a link after the first file.
+          fake.nodes.set(`${ROOT}/www`, { kind: 'symlink', to: '/tmp' });
+        },
+      },
+    );
+    expect(run.outcomes.map((o) => o.kind)).toEqual(['uploaded', 'failed']);
+    const second = run.outcomes[1];
+    expect(second?.kind === 'failed' && (second.error as UnsafeRemotePathError).reason).toBe(
+      'symlinkFolder',
+    );
+    expect(fake.content('/tmp/b.php')).toBeUndefined();
+    // The folder is created once, but looked at before each file.
+    expect(fake.calls.filter(([method]) => method === 'mkdir')).toHaveLength(1);
+  });
+
+  it('passes the confirmed state of each file on to the write', async () => {
+    const { fake, target } = setup();
+    fake.addFile(`${ROOT}/a.txt`, 'theirs');
+    const run = await uploadFiles(target, ROOT, [
+      { ...item(`${ROOT}/a.txt`, 'mine'), expected: null },
+      { ...item(`${ROOT}/b.txt`, 'mine'), expected: null },
+    ]);
+    expect(
+      run.outcomes.map((o) => (o.kind === 'failed' ? (o.error as Error).name : o.kind)),
+    ).toEqual(['RemoteChangedError', 'uploaded']);
+    expect(fake.content(`${ROOT}/a.txt`)).toBe('theirs');
+    const uploaded = run.outcomes[1];
+    expect(uploaded?.kind === 'uploaded' && uploaded.ownership).toBe('new');
+  });
 });
 
 describe('recording uploads in state.json', () => {
@@ -203,7 +300,7 @@ describe('recording uploads in state.json', () => {
       projectPath,
       'a',
       [
-        { kind: 'uploaded', remotePath: `${ROOT}/one.php`, stat },
+        { kind: 'uploaded', remotePath: `${ROOT}/one.php`, stat, ownership: 'kept' },
         { kind: 'failed', remotePath: `${ROOT}/two.php`, error: new Error('x') },
       ],
       options,
