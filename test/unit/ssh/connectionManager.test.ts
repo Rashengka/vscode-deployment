@@ -209,6 +209,65 @@ describe('ConnectionManager options passed to ssh2', () => {
       home.cleanup();
     }
   });
+
+  it('turns off Nagle on the socket before it opens SFTP', async () => {
+    // SFTP sends one small request and waits for its answer. With Nagle on, every request
+    // can wait for the delayed acknowledgement of the previous one (about 40 ms on Linux).
+    const home = new TestHome();
+    try {
+      const key = home.writeKey(
+        'id_ed25519',
+        Buffer.from(generateTestKeyPair(realSsh2.utils, 'ed25519').private),
+      );
+      home.writeConfig([{ alias: 'test', port: 2222, identityFiles: [key] }]);
+      const hostKey = generateTestKeyPair(realSsh2.utils, 'ed25519')
+        .public.split(' ')
+        .slice(0, 2)
+        .join(' ');
+      home.writeKnownHosts(knownHostsLine(2222, hostKey));
+      const calls: string[] = [];
+      class FakeClient extends EventEmitter {
+        connect(): void {
+          setImmediate(() => this.emit('ready'));
+        }
+        setNoDelay(noDelay: boolean): this {
+          calls.push(`setNoDelay(${String(noDelay)})`);
+          return this;
+        }
+        sftp(callback: (error: Error | undefined, sftp: unknown) => void): this {
+          calls.push('sftp');
+          setImmediate(() => {
+            callback(undefined, { on: () => undefined });
+          });
+          return this;
+        }
+        end(): void {
+          setImmediate(() => this.emit('close'));
+        }
+        destroy(): void {
+          this.end();
+        }
+      }
+      const connections = new ConnectionManager({
+        ssh2: () => ({ ...realSsh2, Client: FakeClient }) as unknown as Ssh2Module,
+        environment: () => home.environment(),
+        prompt: () => Promise.reject(new Error('no prompt expected')),
+        deriveKey: () => Promise.reject(new Error('no key derivation expected')),
+        watcher: noWatch,
+      });
+      try {
+        await connections.run({ server: testServer('a', 'test'), configFile: undefined }, () =>
+          Promise.resolve(),
+        );
+      } finally {
+        connections.dispose();
+      }
+
+      expect(calls).toEqual(['setNoDelay(true)', 'sftp']);
+    } finally {
+      home.cleanup();
+    }
+  });
 });
 
 describe('ConnectionManager watches', () => {

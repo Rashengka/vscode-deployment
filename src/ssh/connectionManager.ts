@@ -832,6 +832,10 @@ export class ConnectionManager {
         }
       });
       client.on('ready', () => {
+        // SFTP is request and answer, one small packet each way. With Nagle's algorithm on,
+        // a request can wait for the delayed acknowledgement of the previous answer, about
+        // 40 ms per request on Linux, which makes many small files many times slower.
+        client.setNoDelay(true);
         client.sftp((error: Error | undefined, sftp: SFTPWrapper) => {
           if (error instanceof Error) {
             fail(new ConnectionError(`${server.name}: the server refused the SFTP subsystem.`));

@@ -149,7 +149,16 @@ async function readBanner(host: string, port: number): Promise<string | undefine
   });
 }
 
-export async function startSshd(): Promise<SshdContainer> {
+export interface SshdOptions {
+  /**
+   * Small in-memory file systems mounted in the container, as `<path>:<options>` for
+   * `docker run --tmpfs` (for example `/home/deploy/small:size=1m,mode=1777`), to make the
+   * server run out of space on purpose.
+   */
+  readonly tmpfs?: readonly string[];
+}
+
+export async function startSshd(options: SshdOptions = {}): Promise<SshdContainer> {
   await docker(['build', '--quiet', '--tag', SSHD_IMAGE, findSshdContext()]);
 
   const name = `vscode-deployment-sshd-${randomBytes(4).toString('hex')}`;
@@ -162,6 +171,7 @@ export async function startSshd(): Promise<SshdContainer> {
     'vscode-deployment.test=sshd',
     '--publish',
     `127.0.0.1::${CONTAINER_PORT}`,
+    ...(options.tmpfs ?? []).flatMap((mount) => ['--tmpfs', mount]),
     SSHD_IMAGE,
   ]);
   const stop = async (): Promise<void> => {

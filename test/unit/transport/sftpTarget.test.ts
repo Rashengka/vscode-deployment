@@ -10,12 +10,17 @@ import { SftpTarget } from '../../../src/transport/sftpTarget';
 
 type Callback = (error: Error | undefined, value?: unknown) => void;
 
+/** `on` of a session whose channel never ends. */
+function noEvents(): void {
+  // These sessions never emit events.
+}
+
 /** An SFTP session whose every request fails with `error`. */
 function failingSftp(error: Error): SFTPWrapper {
   const fail = (_path: string, callback: Callback): void => {
     callback(error);
   };
-  return { realpath: fail, stat: fail } as unknown as SFTPWrapper;
+  return { realpath: fail, stat: fail, on: noEvents } as unknown as SFTPWrapper;
 }
 
 describe('SftpTarget', () => {
@@ -96,6 +101,7 @@ function directorySftp(batches: readonly (readonly FakeEntry[])[]): {
       calls.push(`close ${where.toString()}`);
       callback(undefined);
     },
+    on: noEvents,
   } as unknown as SFTPWrapper;
   return { sftp, calls };
 }
@@ -161,6 +167,7 @@ describe('SftpTarget.readdir', () => {
       opendir: (_path: string, callback: (error: Error) => void) => {
         callback(denied);
       },
+      on: noEvents,
     } as unknown as SFTPWrapper;
     await expect(new SftpTarget(sftp, 'Prod').readdir('/root', 10)).rejects.toBe(denied);
   });
@@ -193,6 +200,7 @@ describe('SftpTarget.readdir when the channel misbehaves', () => {
       close: () => {
         state.closes += 1;
       },
+      on: noEvents,
     } as unknown as SFTPWrapper;
     return {
       sftp,
@@ -285,6 +293,7 @@ function fileSftp(
       calls.push(`close ${where.toString()}`);
       callback(undefined);
     },
+    on: noEvents,
   } as unknown as SFTPWrapper;
   return {
     sftp,
@@ -393,6 +402,7 @@ describe('SftpTarget.readFile', () => {
         open: (_path: string, _flags: string, callback: (error: Error) => void) => {
           callback(error);
         },
+        on: noEvents,
       }) as unknown as SFTPWrapper;
     await expect(new SftpTarget(failing(denied), 'Prod').readFile('/x', 10)).rejects.toBe(denied);
     await expect(
@@ -416,6 +426,7 @@ describe('SftpTarget.lstat', () => {
           mode: 0o120777,
         });
       },
+      on: noEvents,
     } as unknown as SFTPWrapper;
   }
 
