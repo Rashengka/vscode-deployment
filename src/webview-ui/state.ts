@@ -504,6 +504,7 @@ function isFixedField(field: string): boolean {
     field === 'id' ||
     field === 'type' ||
     field === 'default' ||
+    field === 'useSshAgent' ||
     field === 'mode' ||
     isListName(field)
   );
@@ -537,6 +538,16 @@ export const ALIAS_PREFIX = 'alias:';
 
 export function toggleDefault(state: UiState, id: string, value: boolean): UiState {
   return { ...state, draft: setDefault(state.draft, id, value), notice: null };
+}
+
+/** The SSH agent checkbox of an SFTP server. */
+export function toggleSshAgent(state: UiState, id: string, value: boolean): UiState {
+  const draft = state.draft.map((server) =>
+    server.id === id && server.type === 'sftp' && server.useSshAgent !== value
+      ? { ...server, useSshAgent: value }
+      : server,
+  );
+  return { ...state, draft, notice: null };
 }
 
 export function addServer(state: UiState, type: ServerType, id: string): UiState {

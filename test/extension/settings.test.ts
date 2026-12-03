@@ -30,6 +30,7 @@ const SFTP: SftpDraft = {
   port: '2222',
   user: 'deploy',
   identityFile: '/home/deploy/.ssh/id_ed25519',
+  useSshAgent: false,
   rootPath: '/home/deploy',
   keepAliveSeconds: '60',
   idleDisconnectMinutes: '15',
@@ -202,6 +203,23 @@ describe('Open Settings command and the settings panel', () => {
       ],
     });
     assert.equal(handle.isDirty(), false);
+  });
+
+  it('saves the SSH agent setting and shows it again after a reload', async () => {
+    const agentOf = async (): Promise<boolean | undefined> => {
+      const server = (await current()).config?.servers[0];
+      return server?.type === 'sftp' ? server.connection.useSshAgent : undefined;
+    };
+    await handle.receive({ type: 'save', servers: [{ ...SFTP, useSshAgent: true }, INPLACE] });
+    assert.equal(lastOf(handle, 'state').notice, 'Saved.');
+    assert.equal(await agentOf(), true);
+    await handle.receive({ type: 'reload' });
+    const [loaded] = lastOf(handle, 'state').draft;
+    assert.ok(loaded?.type === 'sftp');
+    assert.equal(loaded.useSshAgent, true);
+
+    await handle.receive({ type: 'save', servers: [{ ...loaded, useSshAgent: false }, INPLACE] });
+    assert.equal(await agentOf(), false);
   });
 
   it('edits a server, moves the default and keeps mappings written outside the panel', async () => {

@@ -69,6 +69,7 @@ describe('draftFromServer', () => {
       port: '',
       user: '',
       identityFile: '',
+      useSshAgent: false,
       rootPath: '/home/deploy',
       keepAliveSeconds: '300',
       idleDisconnectMinutes: '0',
@@ -99,6 +100,11 @@ describe('draftFromServer', () => {
     });
   });
 
+  it('shows the SSH agent setting', () => {
+    const [server] = stored().servers;
+    expect(server && draftFromServer(server)).toMatchObject({ useSshAgent: true });
+  });
+
   it('shows an in-place server', () => {
     expect(draftFromServer(inplaceServer({ webUrl: null }))).toEqual({
       id: 'd4e5f6',
@@ -112,9 +118,9 @@ describe('draftFromServer', () => {
 });
 
 describe('buildConfig', () => {
-  it('gives back the stored configuration unchanged, including what the form does not edit', () => {
+  it('gives back the stored configuration unchanged', () => {
     const config = stored();
-    const result = buildConfig(PROJECT, draftsFromConfig(config), config.servers, options);
+    const result = buildConfig(PROJECT, draftsFromConfig(config), options);
     expect(result).toEqual({ ok: true, config });
   });
 
@@ -125,7 +131,7 @@ describe('buildConfig', () => {
       { ...sftpDraft(drafts), name: 'Live', rootPath: '/var/www/app', port: '' },
       ...drafts.slice(1),
     ];
-    const result = buildConfig(PROJECT, edited, config.servers, options);
+    const result = buildConfig(PROJECT, edited, options);
     if (!result.ok) {
       throw new Error(JSON.stringify(result.errors));
     }
@@ -142,6 +148,23 @@ describe('buildConfig', () => {
     expect(validateConfig(result.config, options).ok).toBe(true);
   });
 
+  it('saves the SSH agent setting of the form', () => {
+    const config = stored();
+    const drafts = draftsFromConfig(config);
+    const off = buildConfig(
+      PROJECT,
+      [{ ...sftpDraft(drafts), useSshAgent: false }, ...drafts.slice(1)],
+      options,
+    );
+    expect(off.ok && off.config.servers[0]).toMatchObject({ connection: { useSshAgent: false } });
+    const on = buildConfig(
+      PROJECT,
+      [newSftp('n', { sshConfigHost: 'app', rootPath: '/home/deploy', useSshAgent: true })],
+      options,
+    );
+    expect(on.ok && on.config.servers[0]).toMatchObject({ connection: { useSshAgent: true } });
+  });
+
   it('creates new servers with empty mappings and without the SSH agent', () => {
     const draft = newSftp('new-1', {
       mode: 'manual',
@@ -150,7 +173,7 @@ describe('buildConfig', () => {
       port: '2222',
       rootPath: '/home/deploy',
     });
-    const result = buildConfig(PROJECT, [draft], [], options);
+    const result = buildConfig(PROJECT, [draft], options);
     expect(result).toEqual({
       ok: true,
       config: {
@@ -186,7 +209,6 @@ describe('buildConfig', () => {
     const alias = buildConfig(
       PROJECT,
       [newSftp('n', { rootPath: '/home/deploy', sshConfigHost: 'app', host: 'example.org' })],
-      [],
       options,
     );
     const manual = buildConfig(
@@ -199,7 +221,6 @@ describe('buildConfig', () => {
           host: 'example.com',
         }),
       ],
-      [],
       options,
     );
     expect(alias.ok && alias.config.servers[0]).toMatchObject({
@@ -220,7 +241,7 @@ describe('buildConfig', () => {
       keepAliveSeconds: '',
       identityFile: KEY_BLOCK_START,
     });
-    const result = buildConfig(PROJECT, [draft], [], options);
+    const result = buildConfig(PROJECT, [draft], options);
     expect(result.ok).toBe(false);
     const errors = result.ok ? [] : result.errors;
     expect(errors.map((error) => [error.serverId, error.field])).toEqual(
@@ -241,7 +262,7 @@ describe('buildConfig', () => {
   });
 
   it('reports a missing alias on the alias field', () => {
-    const result = buildConfig(PROJECT, [newSftp('n1', { rootPath: '/home/deploy' })], [], options);
+    const result = buildConfig(PROJECT, [newSftp('n1', { rootPath: '/home/deploy' })], options);
     expect(result.ok ? [] : result.errors).toEqual([
       { serverId: 'n1', field: 'sshConfigHost', message: 'Choose an SSH config host.' },
     ]);
@@ -251,7 +272,6 @@ describe('buildConfig', () => {
     const result = buildConfig(
       PROJECT,
       [newInplace('a'), newInplace('b', { name: 'local', default: false })],
-      [],
       options,
     );
     expect(result.ok ? [] : result.errors).toEqual([
@@ -263,7 +283,6 @@ describe('buildConfig', () => {
     const result = buildConfig(
       PROJECT,
       [newInplace('a', { webUrl: 'ftp://example.com/' })],
-      [],
       options,
     );
     expect(result.ok ? [] : result.errors).toEqual([
@@ -275,7 +294,6 @@ describe('buildConfig', () => {
     const result = buildConfig(
       PROJECT,
       [newInplace('a'), newInplace('b', { name: 'Other', default: true })],
-      [],
       options,
     );
     expect(result.ok ? [] : result.errors).toEqual([
@@ -285,10 +303,10 @@ describe('buildConfig', () => {
 });
 
 describe('sftpServerFromDraft', () => {
-  it('builds the server Test Connection uses, with what the form does not edit', () => {
+  it('builds the server Test Connection uses', () => {
     const config = stored();
     const draft = { ...sftpDraft(draftsFromConfig(config)), user: 'deploy' };
-    const result = sftpServerFromDraft(PROJECT, draft, config.servers, options);
+    const result = sftpServerFromDraft(PROJECT, draft, options);
     expect(result.ok && result.server).toMatchObject({
       id: 'a1b2c3',
       connection: { sshConfigHost: 'app', user: 'deploy', useSshAgent: true },
@@ -296,8 +314,15 @@ describe('sftpServerFromDraft', () => {
     });
   });
 
+  it('uses the SSH agent setting of the form, not the saved one', () => {
+    const config = stored();
+    const draft = { ...sftpDraft(draftsFromConfig(config)), useSshAgent: false };
+    const result = sftpServerFromDraft(PROJECT, draft, options);
+    expect(result.ok && result.server.connection.useSshAgent).toBe(false);
+  });
+
   it('reports the errors of that server only', () => {
-    const result = sftpServerFromDraft(PROJECT, newSftp('n', { rootPath: '' }), [], options);
+    const result = sftpServerFromDraft(PROJECT, newSftp('n', { rootPath: '' }), options);
     expect(result.ok ? [] : result.errors.map((error) => error.field)).toEqual([
       'sshConfigHost',
       'rootPath',
@@ -321,7 +346,7 @@ describe('buildConfig with mappings and excluded paths', () => {
       },
       ...drafts.slice(1),
     ];
-    const result = buildConfig(PROJECT, edited, config.servers, options);
+    const result = buildConfig(PROJECT, edited, options);
     if (!result.ok) {
       throw new Error(JSON.stringify(result.errors));
     }
@@ -351,7 +376,6 @@ describe('buildConfig with mappings and excluded paths', () => {
           excludedRemotePaths: ['a\\b'],
         }),
       ],
-      [],
       options,
     );
     expect(result.ok).toBe(false);

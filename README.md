@@ -12,18 +12,19 @@ workflow of JetBrains IDEs.
   workspace folder. It is stored outside the repository, in
   `${XDG_CONFIG_HOME:-~/.config}/vscode-deployment/projects/` (on Windows in
   `%APPDATA%\vscode-deployment\projects\`).
-- **Deployment: Open Settings** opens a settings panel for the servers of a workspace folder:
-  add SFTP or in-place servers, remove them, choose the default server, pick an SSH config host
-  alias or enter host, port, user and identity file manually, set the root path, keep-alive and
-  idle disconnect, and run Test Connection with the unsaved settings. The root path can be typed,
-  chosen with `Browse…` in a remote folder picker, or set with `Autodetect` (the home directory
-  of the user on the server). The **Mappings** tab maps project folders (chosen with a folder
-  picker inside the project) to folders on the server (chosen with the remote folder picker),
-  and **Verify Mapping** looks up 20 random project files of each mapping on the server and
-  reports which are missing. The **Excluded Paths** tab lists local and remote paths that are
-  never deployed. Saving validates the settings and never overwrites a configuration that was
-  changed elsewhere in the meantime; closing the panel with unsaved changes asks before they are
-  discarded, with Keep Editing preselected.
+- **Deployment: Open Settings** opens a settings panel for the servers of a workspace folder: add
+  SFTP or in-place servers, remove them, choose the default server, pick an SSH config host alias
+  or enter host, port, user and identity file manually, turn on the SSH agent (see
+  [Security](SECURITY.md): any process that can reach your agent can then open the same
+  connection), set the root path, keep-alive and idle disconnect, and run Test Connection with the
+  unsaved settings. The root path can be typed, chosen with `Browse…` in a remote folder picker,
+  or set with `Autodetect` (the home directory of the user on the server). The **Mappings** tab
+  maps project folders (chosen with a folder picker inside the project) to folders on the server
+  (chosen with the remote folder picker), and **Verify Mapping** looks up 20 random project files
+  of each mapping on the server and reports which are missing. The **Excluded Paths** tab lists
+  local and remote paths that are never deployed. Saving validates the settings and never
+  overwrites a configuration that was changed elsewhere in the meantime; closing the panel with
+  unsaved changes asks before they are discarded, with Keep Editing preselected.
 - **Deployment: Test Connection** connects to an SFTP server of the configuration and shows the
   user, the home directory and the server's login banner. Host aliases from `~/.ssh/config` are
   used, host keys are checked against `known_hosts`, and a key passphrase is asked for in a

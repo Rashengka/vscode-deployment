@@ -30,6 +30,7 @@ import {
   startSaving,
   toggleDefault,
   togglePickerFolder,
+  toggleSshAgent,
   updateField,
   updateListItem,
   type UiState,
@@ -302,6 +303,9 @@ document.addEventListener('change', (event) => {
     postDraft();
   } else if (target instanceof HTMLInputElement && target.dataset['field'] === 'default') {
     update(toggleDefault(state, server.id, target.checked), 'full');
+    postDraft();
+  } else if (target instanceof HTMLInputElement && target.dataset['field'] === 'useSshAgent') {
+    update(toggleSshAgent(state, server.id, target.checked), 'full');
     postDraft();
   }
 });

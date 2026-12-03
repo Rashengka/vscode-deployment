@@ -32,6 +32,7 @@ import {
   startSaving,
   selectConnection,
   toggleDefault,
+  toggleSshAgent,
   updateField,
   type UiState,
 } from '../../../src/webview-ui/state';
@@ -211,6 +212,20 @@ describe('settings view', () => {
     expect(fields).toEqual(expect.arrayContaining(['host', 'port', 'user', 'identityFile']));
   });
 
+  it('shows the SSH agent setting as a checkbox, off for a new server, with what it means', () => {
+    const agentBox = (server: SftpDraft): ElementNode | undefined =>
+      elements(renderApp(stateWith([server]))).find(
+        (element) => element.attrs['data-field'] === 'useSshAgent',
+      );
+    const off = agentBox(sftp());
+    expect(off?.attrs).toMatchObject({ type: 'checkbox', id: 'field-useSshAgent', checked: false });
+    expect(agentBox(sftp({ useSshAgent: true }))?.attrs['checked']).toBe(true);
+    const text = texts(renderApp(stateWith([sftp()]))).join(' ');
+    expect(text).toContain('Use SSH agent');
+    expect(text).toMatch(/never forwarded/);
+    expect(text).toMatch(/other VS Code extensions/);
+  });
+
   describe('connection dropdown', () => {
     const aliases = ['staging', 'Beta', 'app', 'web', 'App2', 'beta'];
     function options(server: SftpDraft): ElementNode[] {
@@ -302,11 +317,25 @@ describe('settings state', () => {
     expect(updateField(edited, 's1', 'rootPath', '')).toMatchObject({ draft: state.draft });
   });
 
-  it('never changes the id, type, mode or default through a text field', () => {
+  it('never changes the id, type, mode, default or SSH agent setting through a text field', () => {
     const state = stateWith([sftp()]);
-    for (const field of ['id', 'type', 'mode', 'default', 'folder', '__proto__']) {
+    for (const field of ['id', 'type', 'mode', 'default', 'useSshAgent', 'folder', '__proto__']) {
       expect(updateField(state, 's1', field, 'x').draft).toEqual(state.draft);
     }
+  });
+
+  it('turns the SSH agent on and off for one SFTP server only', () => {
+    const state = stateWith([sftp(), sftp({ id: 's2', name: 'Other' })]);
+    const on = toggleSshAgent(state, 's1', true);
+    expect(on.draft.map((server) => server.type === 'sftp' && server.useSshAgent)).toEqual([
+      true,
+      false,
+    ]);
+    expect(isDirty(on)).toBe(true);
+    const off = toggleSshAgent(on, 's1', false);
+    expect(off.draft).toEqual(state.draft);
+    const inplace = stateWith([newServerDraft('inplace', 'i1', [])]);
+    expect(toggleSshAgent(inplace, 'i1', true).draft).toEqual(inplace.draft);
   });
 
   it('switches between an alias and a manual connection', () => {

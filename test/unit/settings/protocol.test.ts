@@ -28,6 +28,7 @@ describe('parseWebviewMessage', () => {
     { type: 'pickPath', id: 's1', field: 'identityFile' },
     { type: 'pickPath', id: 'i1', field: 'folder' },
     { type: 'testConnection', server: sftp },
+    { type: 'testConnection', server: { ...sftp, useSshAgent: true } },
   ])('accepts $type', (message) => {
     expect(parseWebviewMessage(message)).toEqual({ ok: true, message });
   });
@@ -49,6 +50,7 @@ describe('parseWebviewMessage', () => {
     ['a server with an extra property', { type: 'save', servers: [{ ...sftp, password: 'x' }] }],
     ['a server with a missing property', { type: 'save', servers: [{ ...sftp, port: undefined }] }],
     ['a number where text belongs', { type: 'save', servers: [{ ...sftp, port: 22 }] }],
+    ['text where a flag belongs', { type: 'save', servers: [{ ...sftp, useSshAgent: 'true' }] }],
     ['an unknown server type', { type: 'save', servers: [{ ...sftp, type: 'ftp' }] }],
     ['an unknown connection mode', { type: 'save', servers: [{ ...sftp, mode: 'agent' }] }],
     ['an empty id', { type: 'save', servers: [{ ...sftp, id: '' }] }],
@@ -82,6 +84,10 @@ describe('drafts', () => {
     expect(newServerDraft('sftp', 's3', servers).name).toBe('New Server 3');
   });
 
+  it('creates SFTP servers without the SSH agent', () => {
+    expect(sftp.useSshAgent).toBe(false);
+  });
+
   it('keeps at most one default', () => {
     const servers = setDefault([sftp, inplace], 'i1', true);
     expect(servers.map((server) => server.default)).toEqual([false, true]);
@@ -95,6 +101,7 @@ describe('drafts', () => {
     expect(sameDrafts([sftp, inplace], [{ ...sftp }, { ...inplace }])).toBe(true);
     expect(sameDrafts([sftp, inplace], [inplace, sftp])).toBe(false);
     expect(sameDrafts([sftp], [{ ...sftp, port: '22' }])).toBe(false);
+    expect(sameDrafts([sftp], [{ ...sftp, useSshAgent: true }])).toBe(false);
     expect(sameDrafts([sftp], [])).toBe(false);
   });
 });

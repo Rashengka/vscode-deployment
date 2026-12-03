@@ -317,6 +317,7 @@ function parseSftpDraft(value: JsonObject): SftpDraft | null {
     idleDisconnectMinutes,
   } = value;
   const isDefault = value['default'];
+  const useSshAgent = value['useSshAgent'];
   if (
     !isId(id) ||
     !isText(name) ||
@@ -327,6 +328,7 @@ function parseSftpDraft(value: JsonObject): SftpDraft | null {
     !isText(port) ||
     !isText(user) ||
     !isText(identityFile) ||
+    typeof useSshAgent !== 'boolean' ||
     !isText(rootPath) ||
     !isText(keepAliveSeconds) ||
     !isText(idleDisconnectMinutes)
@@ -350,6 +352,7 @@ function parseSftpDraft(value: JsonObject): SftpDraft | null {
     port,
     user,
     identityFile,
+    useSshAgent,
     rootPath,
     keepAliveSeconds,
     idleDisconnectMinutes,

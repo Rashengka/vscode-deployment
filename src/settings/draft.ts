@@ -4,9 +4,7 @@
  *
  * Every field is what the form shows, as text where the user types it (a port of `"22x"` is a
  * draft, not a configuration). Turning a draft into a configuration, and validating it, happens
- * in the extension host only (`src/settings/save.ts`). The SSH agent setting is not part of the
- * draft: the panel does not edit it, and saving takes it over from the stored server with the
- * same id, so it survives an edit.
+ * in the extension host only (`src/settings/save.ts`).
  */
 
 export type ConnectionMode = 'alias' | 'manual';
@@ -38,6 +36,8 @@ export interface SftpDraft {
   readonly user: string;
   /** Path to a private key file, never the key itself. */
   readonly identityFile: string;
+  /** Whether the user's SSH agent is offered for authentication (never forwarded). */
+  readonly useSshAgent: boolean;
   readonly rootPath: string;
   readonly keepAliveSeconds: string;
   readonly idleDisconnectMinutes: string;
@@ -73,6 +73,7 @@ export const SFTP_DRAFT_KEYS = [
   'port',
   'user',
   'identityFile',
+  'useSshAgent',
   'rootPath',
   'keepAliveSeconds',
   'idleDisconnectMinutes',
@@ -85,7 +86,7 @@ export const INPLACE_DRAFT_KEYS = ['id', 'type', 'name', 'default', 'folder', 'w
 
 export type SftpTextField = Exclude<
   (typeof SFTP_DRAFT_KEYS)[number],
-  'type' | 'default' | 'mode' | ListName
+  'type' | 'default' | 'mode' | 'useSshAgent' | ListName
 >;
 export type InplaceTextField = Exclude<(typeof INPLACE_DRAFT_KEYS)[number], 'type' | 'default'>;
 
@@ -134,6 +135,7 @@ export function newServerDraft(
     port: '',
     user: '',
     identityFile: '',
+    useSshAgent: false,
     rootPath: '',
     keepAliveSeconds: String(DEFAULT_KEEPALIVE_SECONDS),
     idleDisconnectMinutes: String(DEFAULT_IDLE_MINUTES),
