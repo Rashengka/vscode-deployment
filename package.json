@@ -176,7 +176,7 @@
     "check:audit": "node scripts/check-audit.mts"
   },
   "dependencies": {
-    "ssh2": "1.17.0"
+    "ssh2": "2.0.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
